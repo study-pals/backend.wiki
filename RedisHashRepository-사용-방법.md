@@ -4,7 +4,7 @@
 - first create by Sang Hyeok(unikal1)
 
 # 1. 지원하는 기능
-JPA 스타일의 redis HASH 자료구조에 대응하는 entity , repository 를 간편하게 등록하고 사용할 수 있도록 하였습니다. 사용 예시는 다음고 ㅏ같습니다.
+JPA 스타일의 redis HASH 자료구조에 대응하는 entity , repository 를 간편하게 등록하고 사용할 수 있도록 하였습니다. 사용 예시는 다음과 같습니다.
 
 ## 1.1 annotation
 ###  `@EnableRedisHashRepositories`
@@ -302,7 +302,64 @@ Map 타입으로 들어온 hash 값을 EntityMeta 를 사용하여 엔티티에 
 #### `@EnableRedisHashRepository` 
 이는 내부적으로 `RedisHashRepsitoryRegistrar` 을 Import 합니다. `basePackageClasses` 를 인자로 받아 repository 인터페이스에 대한 스캔을 진행합니다.
 
-#### `RedisHashRepositoryRegistrar` & `RedisHashRepositoryFactoryBean`
+#### `RedisHashRepositoryRegistrar`
 위에 상기된 어노테이션으로부터 Class 에 대한 리스트를 받아옵니다. 이후 `BeanDefinitionBuilder` 를 사용하여, 빈을 동적으로 정의하고 등록합니다.  이는 `RedisHashRepositoryFactoryBean` 과 함께, 인터페이스 레포지토리의 구현 클래스를 동적 생성 하여 빈에 등록하는 것을 목적으로 하고 있습니다. 
 
+---
+
+```java
+Map<String, Object> attr = md.getAnnotationAttributes(EnableRedisHashRepositories.class.getName());
+Class<?>[] target = (Class<?>[]) attr.get("basePackageClasses");
+```
+`@EnableRedisHashRepositories` 에서 베이스 패키지 클래스 리스트를 받아옵니다.
+
+---
+
+```java
+for (Class<?> repoInf : target) {
+    BeanDefinitionBuilder b = BeanDefinitionBuilder.genericBeanDefinition(RedisHashRepositoryFactoryBean.class)
+            .addConstructorArgValue(repoInf)
+            .addConstructorArgReference("redisTemplate");
+    registry.registerBeanDefinition(repoInf.getSimpleName(), b.getBeanDefinition());
+}
+```
+- `BeanDefinitionBuilder.genericBeanDefinition` 은 `FactoryBean<T>` 를 상속받는 구현 클래스를 통해 만들어지는 객체를 빈에 등록합니다.
+-  `addConstructorArgValue` 및 `addConstructorArgReference` 는 각각 해당 팩토리 빈의 생성자에 인자를 채워 넣으며, 전자는 실제 값을, 후자는 빈 컨테이너에서 해당 이름을 가진 빈을 찾아서 주입합니다.
+- 이를 통해 검색된 repository 인터페이스 들은 `RedisHashRepositoryFactoryBean` 에 의해 `b.getBeanDefinition` 에서 구체 클래스가 반환되어 실제 빈에 등록되게 됩니다.
+
+---
+
+#### `RedisHashRepositoryFactoryBean`
+`FactoryBean` 의 구현 클래스이며, `getObject` 를 정의하여 `BeanDefintionBuilder` 의 `getBeanDefinition` 메서드에서 반환되도록 합니다.
+
+---
+
+```java
+@Override
+public T getObject() {
+    if (proxy == null) init();
+    return proxy;
+}
+```
+- 왜 null check 를 하나
+지연 초기화 패턴 -> 해당 객체가 생성될 때, 아직 redisTemplate 빈 주입이 완료되지 않을 수 있습니다. 따라서, getObject 가 호출되는 시점에서 init() 메서드를 실행하도록 합니다.
+
+---
+
+```java
+private void init() {
+    // 제네릭 파라미터 추출
+    ParameterizedType g = (ParameterizedType) repoIntf.getGenericInterfaces()[0];
+    Class<?> entityType = (Class<?>) g.getActualTypeArguments()[0];
+    Class<?> idType = (Class<?>) g.getActualTypeArguments()[1];
+    DynamicRepositoryBuilder builder = new DynamicRepositoryBuilder(template);
+    proxy = builder.build(entityType, idType, repoIntf, RedisEntityMetadataReader.get(entityType));
+}
+```
+- `DynamicRepositoryBuilder` 에게 해당 프록시 객체의 생성을 위임합니다. 이는, 해당 인터페이스로부터 제네릭을 받아(엔티티 타입과 키 타입), 해당 `DynamicRepositoryBuilder` 에게 해당 엔티티와, 타입 등의 정보를 넘깁니다.
+
+---
+
+#### `DynamicRepositoryBuilder`
+인터페이스와 제네릭 정보를 바탕으로 프록시 객체를 생성하여 반환합니다. ByteBuddy를 사용합니다.
 
