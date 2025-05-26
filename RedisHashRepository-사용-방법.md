@@ -7,7 +7,7 @@
 JPA 스타일의 redis HASH 자료구조에 대응하는 entity , repository 를 간편하게 등록하고 사용할 수 있도록 하였습니다. 사용 예시는 다음고 ㅏ같습니다.
 
 ## 1.1 annotation
-###  `@EnableRedisHashRepository`
+###  `@EnableRedisHashRepositories`
 redis hash repository 를 자동으로 빈에 등록하도록 설정하는 어노테이션입니다. config 클래스 등에 자리합니다.
 
 ```java
