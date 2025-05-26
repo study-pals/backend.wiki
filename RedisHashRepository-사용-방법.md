@@ -39,7 +39,7 @@ public class SomeExampleHashEntity {
 }
 ```
 
-## 2.repository
+## 1.2 repository
 실제 사용 예시는 다음과 같습니다.
 ```java
 @Repository
@@ -73,7 +73,7 @@ E 는 엔티티, K 는 key 의 타입입니다.
 1. key 리스트 - List<String> only
 2. argv (기타 인자 리스트) List<Object> (extends List<String>, List<Long>...)
 
-## 3. entity
+## 1.3 entity
 예시 코드는 다음과 같습니다.
 ```java
 @ReisHashEntity
@@ -112,3 +112,197 @@ TTL = 24시간
 | 5         | value5  |
 | 6         | value6  |
 - f: 는 해당 값이 map 이 아닌 일반 필드에 바인딩 됨을 의미합니다. 
+
+---
+# 2. 구현
+이제 실제 코드 부분을 보겠습니다. 리플렉션, ByteBuddy 등을 사용하여 구현하였습니다.
+
+## 2.1 Entity 메타 데이터 분석
+객체를 Hash 자료구조로 변환하기 위해 선행되어야 할 것 중 하나는 객체를 적절한 값으로 변경해야 된다는 점입니다. 즉, 엔티티에 대한 메타데이터를 읽고 정리하는 과정과, entity -> redis hash  /  redis hash -> entity 로의 매핑이 수월하게 일어나야 합니다.
+
+#### `RedisEntityMetadataReader`
+이는 엔티티 클래스의 메타데이터를 읽어서 `EntityMeta` 객체를 반환합니다. 내부적으로 캐싱을 하여, 동일한 엔티티에 대한 요청 시 캐싱된 정보를 반환하는 유틸리티 클래스입니다. 내부적으로 static final Map 으로 캐싱을 하여, 동일한 엔티티에 대한 메타데이터 요청 시 캐싱된 정보를 반환합니다. 
+
+- `get(Class<?> type)`
+특정 엔티티에 대한 메타데이터 정보 요청 시 반환합니다. 1차적으로 캐시를 확인하고, 없으면 `scan` 을 통해 읽어와 캐시에 저장함과 동시에 반환합니다.
+
+- `scan(Class<?> type)` 
+해당 엔티티를 읽어, 메타데이터를 생성합니다.  어노테이션 및 리플렉션을 사용하여 필요한 정보를 가져옵니다. 
+
+---
+
+```java
+RedisHashEntity rh = type.getAnnotation(RedisHashEntity.class);
+if (rh == null) {
+    throw new IllegalArgumentException(type + " missing @RedisHashEntity");
+}
+```
+해당 엔티티에 `@RedisHashEntity` 어노테이션이 존재하는지 검증합니다.
+
+---
+
+```java
+String keyPrefix = rh.value().isBlank()
+        ? Character.toLowerCase(type.getSimpleName().charAt(0))
+                + type.getSimpleName().substring(1)
+        : rh.value();
+```
+`@RedisHashEntity` 어노테이션의 value 필드가 존재한다면, 이를 key 의 prefix로, 아니면 엔티티 이름의 일부를 prefix 로 두기 위한 설정입니다. 다만, 현재는 사용되지 않고 메타 데이터로 넘겨 주기만 합니다.
+
+---
+
+```java
+Expires expires = type.getAnnotation(Expires.class);
+long ttlValue = expires != null ? expires.value() : -1;
+TimeUnit ttlUnit = expires != null ? expires.unit() : TimeUnit.HOURS;
+```
+TTL에 대한 정보를 `@Expires` 어노테이션으로 부터 가져옵니다.
+
+---
+
+```java
+Field idField = null;
+Field mapField = null;
+List<Field> valueFields = new ArrayList<>();
+for (Field f : type.getDeclaredFields()) {
+    if (Modifier.isStatic(f.getModifiers()) || f.isSynthetic()) continue;
+    if (f.isAnnotationPresent(RedisId.class)) {
+        if (idField != null) {
+            throw new IllegalArgumentException(type + " has multiple @RedisId");
+        }
+        idField = f;
+    } else if (f.isAnnotationPresent(RedisHashMapField.class)) {
+        if (mapField != null) {
+            throw new IllegalArgumentException(type + " has multiple @RedisHashMapField");
+        }
+        if (!Map.class.isAssignableFrom(f.getType())) {
+            throw new IllegalArgumentException("@RedisHashMapField field '" + f.getName() + "' must be map");
+        }
+        mapField = f;
+    } else {
+        if (!isAllowedType(f.getType()))
+            throw new IllegalStateException("Unsupported field type: " + f.getType());
+        valueFields.add(f);
+    }
+}
+```
+해당 엔티티의 필드를 읽어오고, 분리하여 저장합니다. `Class` 의`getDeclaredFields` 는 각 필드의 배열을 반환합니다. 
+- static 필드 , 합성 필드(람다 캡쳐 변수, 익명 클래스 동적 생성 필드 등)의 경우 매핑을 멈춥니다.
+- 만약 `@RedisId` 어노테이션이 붙어 있다면 `idField` 에 넣습니다. 단, 이미 존재하는 경우 중복된 아이디가 존재한다는 예외를 던집니다.
+- 만약 `@RedisHashMapField` 어노테이션이 붙어 있다면, `mapField` 에 해당 필드를 넣습니다. 이때, 중복된 mapField가 존재하는지 여부와, 실제로 Map 타입이 맞는지를 검사합니다.
+- 그 외엔 일반 필드이므로, `isAllowedType` 을 통해 지원하는 타입인지 검사한 뒤 `valueFields` 리스트에 넣습니다.
+- 만약 최종적으로 idField 가 null 인 경우, id 필드가 없으므로 예외를 던집니다. 
+
+---
+
+```java
+MethodHandles.Lookup lookup = MethodHandles.lookup();
+try {
+    MethodHandle idGetter, idSetter;
+    idField.setAccessible(true);
+    idGetter = lookup.unreflectGetter(idField);
+    idSetter = lookup.unreflectSetter(idField);
+    Map<Field, MethodHandle> getters = new HashMap<>();
+    Map<Field, MethodHandle> setters = new HashMap<>();
+    for (Field f : valueFields) {
+        f.setAccessible(true);
+        getters.put(f, lookup.unreflectGetter(f));
+        setters.put(f, lookup.unreflectSetter(f));
+    }
+    if (mapField != null) {
+        mapField.setAccessible(true);
+        getters.put(mapField, lookup.unreflectGetter(mapField));
+        setters.put(mapField, lookup.unreflectSetter(mapField));
+    }
+    return new EntityMeta(
+            type,
+            keyPrefix,
+            ttlValue,
+            ttlUnit,
+            idField,
+            idGetter,
+            idSetter,
+            List.copyOf(valueFields),
+            mapField,
+            Map.copyOf(getters),
+            Map.copyOf(setters));
+} catch (IllegalAccessException iae) {
+    throw new RuntimeException("MethodHandle init failed for " + type, iae);
+}
+```
+각 필드에 대한 methodHandle 을 제공합니다. 이를 동해 각 필드의 getter 와 setter 를 준비하여 쉽게 사용 가능하도록 캐시화 합니다. 
+(MethodHandles 내부 구조를 확인해보려 했으나 7000줄...)
+- setAccessible 은 private 필드라도 접근 가능하도록 만들어줍니다.
+- lookup.unreflectGetter 및 lookup.unreflectSetter 는 해당 필드에 대한 getter, setter method handle 를 제공합니다.
+- idField, 일반 field, mapField에 대한 각각의 getter, setter 메서드 핸들러를 제공합니다. 
+- 이후 만들어진 정보들을 EntityMeta 에 넣어서 반환합니다.
+- EntityMeta는 다음과 같습니다.
+```java
+public record EntityMeta(
+        Class<?> type,
+        String keyPrefix,
+        long ttlValue,
+        TimeUnit ttlUnit,
+        Field idField,
+        MethodHandle idGetter,
+        MethodHandle idSetter,
+        List<Field> valueFields,
+        Field mapField,
+        Map<Field, MethodHandle> getters,
+        Map<Field, MethodHandle> setters) {}
+```
+
+#### `RedisEntityMapper`
+entity -> redis hash / redis hash -> entity 로의 변환을 담당하는 유틸리티 클래스입니다. 
+- `toHash` 
+해당 엔티티 객체와, 그에 따른 EntityMeta 를 받아, Map<String ,String> 구조로 바꿉니다. 
+
+---
+
+```java
+for (Field f : m.valueFields()) {
+    Object val = m.getters().get(f).invoke(entity);
+    if (val != null) {
+        map.put(FIELD_PREFIX + f.getName(), String.valueOf(val));
+    }
+}
+```
+- valueField에 저장된 각 필드에 대해, getter로 제공된 `MethodHandles` 에 대하여 그 실제 값을 가져옵니다.
+- MethodHandle.get(field).invoke(entity) 는, 해당 entity 의 Field 에 대한 실제 값을 가져옵니다.
+- 이렇게 가져온 값을, string 으로 변환 및 prefix 로 "f:"를 붙여서 map 에 저장합니다.
+
+---
+
+```java
+if (m.mapField() != null) {
+    Field mf = m.mapField();
+    Object raw = m.getters().get(mf).invoke(entity);
+    if (raw != null) {
+        Map<?, ?> src = (Map<?, ?>) raw;
+        src.forEach((k, v) -> {
+            if (k != null && v != null) {
+                map.put(String.valueOf(k), String.valueOf(v));
+            }
+        });
+    }
+}
+```
+- mapField를 위와 같은 방식으로 가져옵니다.  Map 안의 key - value 쌍을 String 으로 변환하여 map 에 저장합니다.
+
+---
+
+- `fromHash`
+Map 타입으로 들어온 hash 값을 EntityMeta 를 사용하여 엔티티에 매핑합니다. 작동 원리는 위와 비슷합니다. 
+
+---
+## 2.2 RedisHashRepository 생성 및 등록 
+인터페이스 정의 및 이를 상속받은 인터페이스를 기반으로 구체 클래스를 생성하고 이를 빈에 등록하여 인터페이스 호출 시 프록시 객체가 반환되도록 하여야 합니다.
+이를 위해 `ByteBuddy` 를 사용하였습니다.
+
+#### `@EnableRedisHashRepository` 
+이는 내부적으로 `RedisHashRepsitoryRegistrar` 을 Import 합니다. `basePackageClasses` 를 인자로 받아 repository 인터페이스에 대한 스캔을 진행합니다.
+
+#### `RedisHashRepositoryRegistrar` & `RedisHashRepositoryFactoryBean`
+위에 상기된 어노테이션으로부터 Class 에 대한 리스트를 받아옵니다. 이후 `BeanDefinitionBuilder` 를 사용하여, 빈을 동적으로 정의하고 등록합니다.  이는 `RedisHashRepositoryFactoryBean` 과 함께, 인터페이스 레포지토리의 구현 클래스를 동적 생성 하여 빈에 등록하는 것을 목적으로 하고 있습니다. 
+
+
