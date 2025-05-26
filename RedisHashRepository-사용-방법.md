@@ -361,5 +361,4 @@ private void init() {
 ---
 
 #### `DynamicRepositoryBuilder`
-인터페이스와 제네릭 정보를 바탕으로 프록시 객체를 생성하여 반환합니다. ByteBuddy를 사용합니다.
-
+인터페이스와 제네릭 정보를 바탕으로 프록시 객체를 생성하여 반환합니다. ByteBuddy를 사용합니다. nested static class 를 선언하여, 각 메서드의 구현을 위임하였습니다. 해당 nested static delegrate 클래스는 
