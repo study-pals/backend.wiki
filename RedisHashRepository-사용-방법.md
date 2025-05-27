@@ -3,6 +3,7 @@
 - create and implement from 2025-06-25
 - first create by Sang Hyeok(unikal1)
 
+
 # 1. 지원하는 기능
 JPA 스타일의 redis HASH 자료구조에 대응하는 entity , repository 를 간편하게 등록하고 사용할 수 있도록 하였습니다. 사용 예시는 다음과 같습니다.
 
@@ -62,10 +63,19 @@ E 는 엔티티, K 는 key 의 타입입니다.
 해시 키에 대한 조회
 
 ### `void delete(K id)`
- 해시 키에 대한 삭제
+해시 키에 대한 삭제
 
 ### 'boolean existById(K id)`
 해시 키에 대한 존재 여부 반환
+
+### `Map<String, String> findHashFieldById(ID hashKey, List<String> fieldKey)`
+해시 키와, 내부 필드의 키를 기반으로 하여, 내부 필드 키 - 해당 필드 키에 대한 값 Map 을 반환합니다.
+
+### `void saveMapByID(ID hashKey, Map<String, String> map>)`
+해시 키에 대해, 내부 필드에 값을 추가합니다. 단, 이 경우 모두 Map 에 종속됩니다.(실제 엔티티 매핑 시)
+
+### `void deleteMapById(ID hashKey, List<String> fieldKey)`
+해시 키에 대해, 내부 필드의 필드 키 리스트를 기반으로, 필드를 삭제합니다.
 
 ### custom lua script
 `@LuaQuery` 어노테이션을 통하여 커스텀 메서드를 생성할 수 있습니다. 반환 타입에 대해 어노테이션에 명시 및 ,
@@ -376,3 +386,90 @@ public class RedisHashRepositoryFactoryBean<S, ID,
         extends RepositoryFactoryBeanSupport<T, S, ID> {
 ```
 - `RepositoryFactoryBeanSupport` 를 상속받습니다. 해당 부모 클래스는 주어진 팩토리 클래스 등을 가지고 팩토리 빈을 만듭니다. 해당 객체의 역할은 `RepositoryFactoryBeanSupport` 에게 `RepositoryFactorySupport` 를 상속한 `RedisHashRepositoryFactorySupport` 와, 프록시 객체의 바탕이 될 객체 정보, 만들어진 빈에 등록할 Bean 객체를 제공하는 것입니다.
+- `RepositoryFactoryBeanSupport` 는 내부적으로 `createRepositoryFactory` 추상 메서드를 실행하여 `BeanFactory` 를 생성합니다.
+
+---
+
+#### `RedisHashRepositoryFactory`
+실제 빈을 생성하는 팩토리 클래스입니다. `RepositoryFactorySupport` 를 상속받아, 레포지토리 베이스 클래스, 엔티티 정보, 인터페이스 정보 등을 설정하고 반환하는 메서드를 오버라이드하여 정의합니다.
+
+---
+
+```java
+@Override
+protected Class<?> getRepositoryBaseClass(RepositoryMetadata metadata) {
+    return SimpleRedisHashRepository.class;
+}
+```
+- 해당 레포지토리를 기반으로 하여, 추상 클래스의 베이스가 되는 클래스를 반환합니다. 
+- 내부적으로 `getTargetRepositoryViaReflection` 메서드를 통해, 해당 베이스 클래스를 기반으로 클래스를 생성합니다.
+
+---
+
+```java
+@Override
+public <T, ID> EntityInformation<T, ID> getEntityInformation(Class<T> domainClass) {
+    EntityMeta entityMeta = RedisEntityMetadataReader.get(domainClass);
+    return new RedisHashEntityInformation<>(domainClass, entityMeta);
+}
+```
+- 엔티티로부터 정보를 추출하여 `EntityMeta` 인스턴스를 생성하고 이를 기반으로, `AbstractEntityInformation<T, ID>` 를 상속받는 `RedisHashEntityInformation` 클래스를 생성합니다.
+- 해당 객체는 ID 와 ID type 을 반환하는 메서드를 오버라이드하여 정의하였습니다. 
+
+---
+
+```java
+@Override
+protected Object getTargetRepository(RepositoryInformation metadata) {
+    Class<?> entityType = metadata.getDomainType();
+    EntityMeta em = RedisEntityMetadataReader.get(entityType);
+    return new SimpleRedisHashRepository<>(tpl, em);
+}
+```
+- 엔티티와, 프록시 객체의 베이스 클래스, 이에 필요한 빈 객체를 주입하여, 프록시 객체를 생성하고 반환합니다. 
+
+---
+
+```java
+    @Override
+    protected Optional<QueryLookupStrategy> getQueryLookupStrategy(QueryLookupStrategy.Key key, ValueExpressionDelegate valueExpressionDelegate) {
+        return Optional.of((method, md, proj, named) -> new RedisLuaQuery(tpl, method, md, proj));
+    }
+```
+- 특정 어노테이션에 대한 커스텀 메서드 생성을 지원합니다. spring -data에서 지원하는 커스텀 메서드 기능이며, 이는 `RedisLuaQuery` 에서 정의합니다.
+- 기능이 불안정할 수 있습니다.
+
+---
+
+#### RedisLuaQeury
+- `RepositoryQuery` 를 상속받으며, 실제 작동에 대한 정의를 담은 메서드 execute, 실제 쿼리 메서드를 반환하는 getQueryMethod 를 오버라이드하여 정의합니다.
+
+---
+
+```java
+RedisLuaQuery(RedisTemplate<String,String> template,
+              Method method,
+              RepositoryMetadata metadata,
+              ProjectionFactory factory) {
+    this.template = template;
+    this.queryMethod = new QueryMethod(method, metadata, factory);
+    LuaQuery ann = method.getAnnotation(LuaQuery.class);
+    this.script = new DefaultRedisScript<>(ann.value(), ann.resultType());
+}
+```
+- `@LuaQuery` 어노테이션으로부터 스크립트와, 인자(result type) 을 받아 저장합니다.
+- `RedisTemplate` 을 받아 저장합니다.
+- Method 와 queryMethod 는 어노테이션 추출 -> spring - data 에서 사용하는 QueryMethod로 래핑 -> 이를 반환
+
+---
+
+```java
+@Override
+public Object execute(Object[] args) {
+    String hashKey = (String) args[0];
+    List<?> fieldKeys = (List<?>) args[1];
+    return template.execute(script, List.of(hashKey), fieldKeys.toArray());
+}
+```
+- 실제 스크립트를 기반으로 어떤 방식으로 작동할 것인지에 대한 메서드입니다. LuaQuery 기반 메서드는 실행될 시, 어노테이션으로부터 스크립트 정보를 불러와 해당 메서드가 실행됩니다.
+
