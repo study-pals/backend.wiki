@@ -296,69 +296,83 @@ Map 타입으로 들어온 hash 값을 EntityMeta 를 사용하여 엔티티에 
 
 ---
 ## 2.2 RedisHashRepository 생성 및 등록 
-인터페이스 정의 및 이를 상속받은 인터페이스를 기반으로 구체 클래스를 생성하고 이를 빈에 등록하여 인터페이스 호출 시 프록시 객체가 반환되도록 하여야 합니다.
-이를 위해 `ByteBuddy` 를 사용하였습니다.
+처음에는 ByteBuddy 를 사용하여 동적 바이트코드  기반 클래스를 구현하여 프록시 객체를 만들고, 이를 빈에 등록하려고 했습니다. 따라서 이를 위해 구현까지 하고 작동 테스트까지 마쳤으나, JPA 내부에서 어떤 식으로 repository 를 스캔 - 프록시 객체 구현하는지 뜯어보고서는 이와 유사한 방식으로 하기로 했습니다. 
 
-#### `@EnableRedisHashRepository` 
-이는 내부적으로 `RedisHashRepsitoryRegistrar` 을 Import 합니다. `basePackageClasses` 를 인자로 받아 repository 인터페이스에 대한 스캔을 진행합니다.
+전체적으로 다음과 같은 흐름으로 동작합니다.
+1. `@EnableRedisHashRepositories` 에서 베이스 패키지 클래스 정보를 입력 받습니다.  내부적으로 `RedisHashRepositoriesRegistrar` 메서드를 Import 해옵니다.
+2. `RedisHashRepositoriesRegistrar` 에서 `registerBeanDefinitions` 메서드를 통해 레포지토리 클래스를 가져다가 빈에 등록합니다. 다만, 해당 빈의 생성을 `RedisHashRepostoryFactoryBean` 에 위임합니다.
+3. `RedisHashRepositoryFactoryBean` 은 `RepositoryFactoryBeanSupport` 를 상속받아, 해당 빈 팩토리의 생성을 spring-data 에게 위임합니다. 이 과정에서 주입시 필요한 빈과 레포지토리 정보를 넘깁니다. 이때, 해당 support 에, 실제 팩토리 객체 `RedisHashRepositoryFactory` 를 넘깁니다. 
+4. `RedisHashRepositoryFactory` 는 `RepositoryFactorySupport` 를 상속받아, 실질적인 빈 생성을 spring-data 에게 위임합니다. 이 과정에서 구현에 필요한 정보를 넘깁니다. 
 
-#### `RedisHashRepositoryRegistrar`
-위에 상기된 어노테이션으로부터 Class 에 대한 리스트를 받아옵니다. 이후 `BeanDefinitionBuilder` 를 사용하여, 빈을 동적으로 정의하고 등록합니다.  이는 `RedisHashRepositoryFactoryBean` 과 함께, 인터페이스 레포지토리의 구현 클래스를 동적 생성 하여 빈에 등록하는 것을 목적으로 하고 있습니다. 
+이제 실제 코드를 바탕으로 그 구현 흐름을 보이겟습니다.
 
----
-
+#### `@EnableRedisHashRepositories`
 ```java
-Map<String, Object> attr = md.getAnnotationAttributes(EnableRedisHashRepositories.class.getName());
-Class<?>[] target = (Class<?>[]) attr.get("basePackageClasses");
-```
-`@EnableRedisHashRepositories` 에서 베이스 패키지 클래스 리스트를 받아옵니다.
+@Target(ElementType.TYPE)
+@Retention(RetentionPolicy.RUNTIME)
+@Import(RedisHashRepositoriesRegistrar.class)
+public @interface EnableRedisHashRepositories {
 
----
-
-```java
-for (Class<?> repoInf : target) {
-    BeanDefinitionBuilder b = BeanDefinitionBuilder.genericBeanDefinition(RedisHashRepositoryFactoryBean.class)
-            .addConstructorArgValue(repoInf)
-            .addConstructorArgReference("redisTemplate");
-    registry.registerBeanDefinition(repoInf.getSimpleName(), b.getBeanDefinition());
+    Class<?>[] basePackageClasses() default {};
 }
 ```
-- `BeanDefinitionBuilder.genericBeanDefinition` 은 `FactoryBean<T>` 를 상속받는 구현 클래스를 통해 만들어지는 객체를 빈에 등록합니다.
--  `addConstructorArgValue` 및 `addConstructorArgReference` 는 각각 해당 팩토리 빈의 생성자에 인자를 채워 넣으며, 전자는 실제 값을, 후자는 빈 컨테이너에서 해당 이름을 가진 빈을 찾아서 주입합니다.
-- 이를 통해 검색된 repository 인터페이스 들은 `RedisHashRepositoryFactoryBean` 에 의해 `b.getBeanDefinition` 에서 구체 클래스가 반환되어 실제 빈에 등록되게 됩니다.
+- class 배열을 받습니다. `RedisHashRepositoriesRegistrar` 을 import 해옵니다. configuration 클래스 등에 사용됩니다.
+
+---
+
+#### `RedisHashRepositoriesRegistrar`
+
+빈에 등록할 객체를 가져와, 빈의 생성을 팩토리 클래스로 위임하고, 만들어진 빈 정의를 등록합니다.
+
+```java
+        AnnotationAttributes attr = AnnotationAttributes.fromMap(
+                importingClassMetadata.getAnnotationAttributes(
+                        EnableRedisHashRepositories.class.getName(), false));
+        assert attr != null;
+
+        Class<?>[] targetRepoInterfaces = attr.getClassArray("basePackageClasses");
+```
+- target이 될 클래스(RedisHashRepository를 상속받은 인터페이스 들)의 정보를 어노테이션으로부터 가져옵니다.
+- `getAnnotationAttributes` 의 2번째 인자인 false 는 이렇게 가져온 클래스 속성을 문자열로 변환할 것인지에 대한 변수입니다.
+
+---
+
+```java
+BeanDefinitionBuilder builder = BeanDefinitionBuilder
+        .genericBeanDefinition(RedisHashRepositoryFactoryBean.class)
+        .addConstructorArgValue(repoIface)
+        .addConstructorArgReference("redisTemplate");
+}
+```
+- 타겟 인터페이스에 대하여, 팩토리 빈에게 빈 생성을 위임합니다. 
+- `genericBeanDefinition` 은 일반 빈의 정의를 해당 객체에게 맞긴다는 의미입니다.
+- `addConstructorArgValue` 는 해당 팩토리 빈의 생성자에 첫번째 인자를 일반 객체로 채워 넣습니다.
+- `addConstructorArgReference` 는 해당 팩토리 빈의 생성자에 두번째 인자를 빈 컨테이너에서 해당 이름을 가진 빈을 가져와 채워 넣습니다.
+
+---
+
+```java
+ GenericBeanDefinition def = (GenericBeanDefinition) builder.getRawBeanDefinition();
+ def.setAutowireCandidate(true);
+ def.setAttribute(FactoryBean.OBJECT_TYPE_ATTRIBUTE, repoIface);
+```
+- 첫번째 줄 : GenericBeanDefinition에 직접 접근하여 추가 메타데이터를 설정하기 위한 정의
+- 두번째 줄 : 해당 빈이 `@Autowired` 의 대상이 될 수 있음을 표시 ( 명시적 저장 / 생략 가능할 수도?)
+- 세번째 줄 : 만들어질 프록시 객체의 타입 속성을 알림
+
+---
+
+```java
+registry.registerBeanDefinition(repoIface.getName(), def);
+```
+- 실제 빈 컨테이너에 Bean 의 정의를 등록합니다. 이후 내부적으로 팩토리 클래스가 실행되어 만들어진 프록시 객체가 "실제" 빈을 등록합니다.
 
 ---
 
 #### `RedisHashRepositoryFactoryBean`
-`FactoryBean` 의 구현 클래스이며, `getObject` 를 정의하여 `BeanDefintionBuilder` 의 `getBeanDefinition` 메서드에서 반환되도록 합니다.
-
----
-
 ```java
-@Override
-public T getObject() {
-    if (proxy == null) init();
-    return proxy;
-}
+public class RedisHashRepositoryFactoryBean<S, ID,
+        T extends Repository<S, ID>>
+        extends RepositoryFactoryBeanSupport<T, S, ID> {
 ```
-- 왜 null check 를 하나
-지연 초기화 패턴 -> 해당 객체가 생성될 때, 아직 redisTemplate 빈 주입이 완료되지 않을 수 있습니다. 따라서, getObject 가 호출되는 시점에서 init() 메서드를 실행하도록 합니다.
-
----
-
-```java
-private void init() {
-    // 제네릭 파라미터 추출
-    ParameterizedType g = (ParameterizedType) repoIntf.getGenericInterfaces()[0];
-    Class<?> entityType = (Class<?>) g.getActualTypeArguments()[0];
-    Class<?> idType = (Class<?>) g.getActualTypeArguments()[1];
-    DynamicRepositoryBuilder builder = new DynamicRepositoryBuilder(template);
-    proxy = builder.build(entityType, idType, repoIntf, RedisEntityMetadataReader.get(entityType));
-}
-```
-- `DynamicRepositoryBuilder` 에게 해당 프록시 객체의 생성을 위임합니다. 이는, 해당 인터페이스로부터 제네릭을 받아(엔티티 타입과 키 타입), 해당 `DynamicRepositoryBuilder` 에게 해당 엔티티와, 타입 등의 정보를 넘깁니다.
-
----
-
-#### `DynamicRepositoryBuilder`
-인터페이스와 제네릭 정보를 바탕으로 프록시 객체를 생성하여 반환합니다. ByteBuddy를 사용합니다. nested static class 를 선언하여, 각 메서드의 구현을 위임하였습니다. 해당 nested static delegrate 클래스는 
+- `RepositoryFactoryBeanSupport` 를 상속받습니다. 해당 부모 클래스는 주어진 팩토리 클래스 등을 가지고 팩토리 빈을 만듭니다. 해당 객체의 역할은 `RepositoryFactoryBeanSupport` 에게 `RepositoryFactorySupport` 를 상속한 `RedisHashRepositoryFactorySupport` 와, 프록시 객체의 바탕이 될 객체 정보, 만들어진 빈에 등록할 Bean 객체를 제공하는 것입니다.
