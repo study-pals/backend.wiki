@@ -1,5 +1,6 @@
-<img width="1449" height="820" alt="image" src="https://github.com/user-attachments/assets/48506db1-98c5-40fb-9280-e808f1cbd895" />
+<img width="1649" height="820" alt="image" src="https://github.com/user-attachments/assets/48506db1-98c5-40fb-9280-e808f1cbd895" />
 
+[ERD 링크](https://www.erdcloud.com/d/vKB8sHXyjYg8EjuSn)
 ## 테이블(엔티티)
 
 ### `member`
