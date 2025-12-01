@@ -1,5 +1,10 @@
-Welcome to the backend wiki!
+# 🔍 Overview 
+StudyPals는 개인과 그룹의 학습 활동을 실시간으로 기록하고 관리하는 학습 지원 플랫폼입니다.
+스터디 시간 트래킹, 그룹 랭킹, 실시간 채팅, 일정 관리 등을 하나의 환경에서 제공하여 사용자가 학습 과정 전반을 효율적으로 운영할 수 있도록 돕습니다.
 
-[RedisHashRepository 사용 방법](RedisHashRepository-사용-방법)
+Redis, MongoDB, MySQL 기반의 데이터 처리 구조와 비동기 이벤트 흐름을 활용하여 대규모 사용자 환경에서도 안정적으로 동작하도록 설계되어 있습니다. 해당 위키는, 이러한 구조 등에 대한 문서를 기술하고 있습니다.
 
-[웹소켓 STOMP 프로토콜 테스트](웹소켓-STOMP-프로토콜-테스트)
+# 🚀 Quick start
+- (개발 환경 구성)[개발 환경 구성]
+- (프로젝트 실행)[프로젝트 실행]
+- (API 문서)[http://jack8226.ddns.net:3004/docs/index.html]
