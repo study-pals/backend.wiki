@@ -1,4 +1,4 @@
-<img width="1449" height="920" alt="image" src="https://github.com/user-attachments/assets/48506db1-98c5-40fb-9280-e808f1cbd895" />
+<img width="1600" height="800" alt="image" src="https://github.com/user-attachments/assets/48506db1-98c5-40fb-9280-e808f1cbd895" />
 
 [ERD 링크](https://www.erdcloud.com/d/vKB8sHXyjYg8EjuSn)
 ## 테이블(엔티티)
