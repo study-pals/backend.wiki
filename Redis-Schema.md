@@ -147,7 +147,7 @@ Redis 는 해당 프로젝트에서 다양한 방식으로 사용됩니다. 단�
 - goal : 목표 시간
 - studyTime : 누적 공부 시간(시작 시점 기준), 그러나 사용하지 않음 - 추후 확장을 위해 남겨놓음
 <br>
-해당 status 는 `study_time` 테이블(RDB) 와 대응되며, 보다 자세한 내용 및 처리 전략 등은 [RDB study_time](https://github.com/study-pals/backend/wiki/database-RDB-Schema#study_time) 에서 확인할 수 있습니다.
+해당 status 는 `study_time` 테이블(RDB) 와 대응되며, 보다 자세한 내용 및 처리 전략 등은 [RDB study_time](https://github.com/study-pals/backend/wiki/RDB-Schema#study_time) 에서 확인할 수 있습니다.
 
 ---
 
