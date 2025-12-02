@@ -5,6 +5,7 @@
 # 🔀 logics
 - 🕐 [[공부시간 측정 로직]]
 - 🏷️ [[카테고리 전략 로직]]
+- 💬 [[채팅 로직]]
 
 # 🔧 library
 - 📘 [[RedisHashRepository 사용 방법]]
