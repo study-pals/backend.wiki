@@ -11,6 +11,7 @@
 # 🔧 library
 - 📘 [[RedisHashRepository 사용 방법]]
 - 🔃 [[retry-로직]]
+- 📁 [[파일저장-프레임워크-로직]]
 
 # ✏️ tests
 - 💬 [[웹소켓 STOMP 프로토콜 테스트]]
